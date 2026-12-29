@@ -1,0 +1,102 @@
+# Robot-host Docker Compose stack (deploy on the embedded computer: Pi / Jetson / mini-PC).
+#
+# Architecture:
+#   - micro_ros_agent : serial bridge to MCU (/odom/unfiltered, /imu/data <-> /cmd_vel from laptop)
+#   - robot_base      : URDF/TF, camera_color_optical_frame TF, EKF (/odom), LiDAR (/scan) on shared LAN DDS
+#   - robot_camera    : RealSense D435i (or webcam) isolated on localhost-only ROS domain -> ZeroMQ TCP:5555
+#
+# Usage (from repository root):
+#   cp docker/.env.robot.example docker/.env.robot   # edit ports if needed
+#   docker compose --env-file docker/.env.robot -f docker/docker-compose.robot.yaml up -d --build
+
+services:
+  micro_ros_agent:
+    image: ${MICROROS_AGENT_IMAGE:-microros/micro-ros-agent:humble}
+    platform: linux/amd64
+    init: true
+    stop_grace_period: 15s
+    container_name: robot_micro_ros_agent
+    network_mode: host
+    ipc: host
+    privileged: true
+    restart: unless-stopped
+    environment:
+      - ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}
+      - ROS_LOCALHOST_ONLY=0
+      - RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+      - FASTRTPS_DEFAULT_PROFILES_FILE=/etc/ros/fastrtps_udp.xml
+    volumes:
+      - /dev:/dev
+      - ./.fastrtps.xml:/etc/ros/fastrtps_udp.xml:ro
+    command: >
+      serial
+      --dev ${BASE_SERIAL_PORT:-/dev/ttyUSB1}
+      --baudrate ${MICRO_ROS_BAUDRATE:-115200}
+      -v ${MICRO_ROS_VERBOSITY:-4}
+
+  robot_base:
+    image: ${ROBOT_IMAGE:-vlm-social-nav-robot:nuc}
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.robot
+    platform: linux/amd64
+    init: true
+    stop_grace_period: 15s
+    container_name: robot_base
+    network_mode: host
+    ipc: host
+    privileged: true
+    restart: unless-stopped
+    depends_on:
+      - micro_ros_agent
+    environment:
+      - ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}
+      - ROS_LOCALHOST_ONLY=0
+      - RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+      - FASTRTPS_DEFAULT_PROFILES_FILE=/etc/ros/fastrtps_udp.xml
+      - LINOROBOT2_BASE=${LINOROBOT2_BASE:-2wd}
+      - LINOROBOT2_LASER_SENSOR=${LINOROBOT2_LASER_SENSOR-ld19}
+      - LIDAR_SERIAL_PORT=${LIDAR_SERIAL_PORT:-/dev/ttyUSB0}
+      - ODOM_TOPIC=${ODOM_TOPIC:-/odom}
+      - MADGWICK=${MADGWICK:-false}
+      - OFFSET_X=${OFFSET_X:-0.0}
+      - OFFSET_Y=${OFFSET_Y:-0.0}
+      - OFFSET_YAW=${OFFSET_YAW:-0.0}
+      - CAMERA_COLOR_OFFSET_X=${CAMERA_COLOR_OFFSET_X:-0.0}
+      - CAMERA_COLOR_OFFSET_Y=${CAMERA_COLOR_OFFSET_Y:-0.015}
+      - CAMERA_COLOR_OFFSET_Z=${CAMERA_COLOR_OFFSET_Z:-0.0}
+    volumes:
+      - /dev:/dev
+    command: ["base"]
+
+  robot_camera:
+    image: ${ROBOT_IMAGE:-vlm-social-nav-robot:nuc}
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.robot
+    platform: linux/amd64
+    init: true
+    stop_grace_period: 15s
+    container_name: robot_camera
+    network_mode: host
+    privileged: true
+    restart: unless-stopped
+    depends_on:
+      - robot_base
+    environment:
+      # Isolated internal ROS domain: raw uncompressed RGB-D frames stay inside
+      # the robot container and never flood Wi-Fi DDS or collide with the
+      # laptop's zmq_camera_receiver topics.
+      - ROS_DOMAIN_ID=${CAMERA_INTERNAL_ROS_DOMAIN_ID:-99}
+      - ROS_LOCALHOST_ONLY=1
+      - RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+      - FASTRTPS_DEFAULT_PROFILES_FILE=/etc/ros/fastrtps_udp.xml
+      - CAMERA_MODE=${CAMERA_MODE:-realsense}
+      - ZMQ_CAMERA_PORT=${ZMQ_CAMERA_PORT:-5555}
+      - ZMQ_JPEG_QUALITY=${ZMQ_JPEG_QUALITY:-65}
+      - REALSENSE_COLOR_PROFILE=${REALSENSE_COLOR_PROFILE:-424x240x15}
+      - REALSENSE_DEPTH_PROFILE=${REALSENSE_DEPTH_PROFILE:-480x270x15}
+      - WEBCAM_DEVICE=${WEBCAM_DEVICE:-/dev/video0}
+    volumes:
+      - /dev:/dev
+    command: ["camera"]

@@ -1,0 +1,39 @@
+social_vlm_interaction:
+  ros__parameters:
+    # Keep the VLM opt-in: Block B's RGB-D/YOLO tracking never depends on it.
+    use_sim_time: true
+    enable_vlm: true
+
+    # These inputs originate in one Block-B RGB callback and share its stamp.
+    rgb_topic: /camera/color/image_raw
+    observations_topic: /people_observations
+    # Output: VlmPersonStates — one VlmPersonState per visible track.
+    # Each state carries track_id, person_id (for semantic_fusion join), color, and state.
+    states_topic: /social_perception/vlm_person_states
+    # Newest labelled frame sent to Qwen; subscribe via rqt_image_view to debug.
+    labelled_scene_topic: /social_perception/vlm_input_image
+
+    # Use the same local checkpoint as the real RL profile; no LoRA adapter.
+    vlm_adapter_path: ""
+    vlm_base_model: artifacts/vlm/vlmrl-4bit-98.88%-nb-ver2
+    vlm_load_in_4bit: true
+    vlm_require_cuda: true
+    # Keep every FP4/NF4 visual-merger layer on one GPU; do not CPU-offload it.
+    vlm_device: cuda:0
+    # 64 tokens is enough for a few [color, state] pairs.
+    vlm_max_new_tokens: 64
+    vlm_min_pixels: 3136       # 56 * 56  — minimum resolution per frame patch
+    vlm_max_pixels: 50176      # 64 * 28 * 28  (quartered from original 200704, ~20% faster)
+
+    # A rolling four-frame scene is inferred at most once per inference cycle.
+    # Block B continues at its normal rate while Qwen works in another thread.
+    vlm_frame_count: 4
+    # Four frames at 0.5 s spacing span 1.5 s from oldest to newest.
+    vlm_frame_interval_s: 0.5
+    sync_cache_size: 12
+
+    # Use the same list prompt as the real profile and parser.
+    state_prompt: >
+      For each colored bounding box (red, green, blue, yellow, pink) in this video,
+      classify the person's state as 'waiting', 'talking', or 'walking'.
+      Return ONLY a 2D list with one [color, state] pair per box.

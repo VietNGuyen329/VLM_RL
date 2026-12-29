@@ -1,0 +1,29 @@
+social_vlm_interaction:
+  ros__parameters:
+    use_sim_time: false
+    enable_vlm: true
+    rgb_topic: /camera/color/image_raw
+    observations_topic: /people_observations
+    # Output semantic state per ByteTrack ID. It is debug-only in this phase;
+    # no Nav2/costmap node subscribes to it yet.
+    states_topic: /social_perception/vlm_person_states
+    # Newest labelled frame sent to Qwen; inspect this before trusting output.
+    labelled_scene_topic: /social_perception/vlm_input_image
+    vlm_adapter_path: ""
+    vlm_base_model: artifacts/vlm/vlmrl-4bit-98.88%-nb-ver2
+    vlm_load_in_4bit: true
+    vlm_require_cuda: true
+    # Keep every FP4/NF4 visual-merger layer on one GPU; do not CPU-offload it.
+    vlm_device: cuda:0
+    vlm_max_new_tokens: 64
+    vlm_min_pixels: 3136
+    vlm_max_pixels: 200704
+    # Block B and Qwen process the rolling four-frame scene independently.
+    # Block B continues at its normal rate while Qwen works in another thread.
+    # Full RGB scenes have ByteTrack ID labels rendered before Qwen sees them.
+    # Four frames at 0.5 s spacing span 1.5 s from oldest to newest.
+    vlm_frame_count: 4
+    vlm_frame_interval_s: 0.5
+    sync_cache_size: 12
+    # Uses DEFAULT_PROMPT_TEXT: a 2D list of [color, state] pairs.
+    # Override state_prompt only with a prompt requesting the same list format.

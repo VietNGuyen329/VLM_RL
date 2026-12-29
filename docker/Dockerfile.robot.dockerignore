@@ -1,0 +1,14 @@
+# BuildKit dockerfile-specific ignore for docker/Dockerfile.robot.
+# Ignore the entire workspace by default and whitelist only the robot-side
+# hardware/telemetry packages and Docker runtime assets.
+*
+!linorobot2_base/
+!linorobot2_description/
+!linorobot2_bringup/
+!ldlidar_stl_ros2/
+!social_camera_zmq/
+!docker/robot-entrypoint.sh
+!docker/.fastrtps.xml
+**/__pycache__/
+**/*.pyc
+**/.pytest_cache/
