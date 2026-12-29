@@ -72,7 +72,9 @@ class SplitDeploymentTest(unittest.TestCase):
         config = yaml.safe_load((ROOT / 'docker/docker-compose.robot.yaml').read_text())
         services = config['services']
         for service in services.values():
-            self.assertEqual(service['platform'], 'linux/amd64')
+            self.assertEqual(service['platform'], 'linux/arm64')
+        for name in ('robot_base', 'robot_camera'):
+            self.assertIn('vlm-social-nav-robot:pi5', services[name]['image'])
         self.assertIn('ROS_LOCALHOST_ONLY=1', services['robot_camera']['environment'])
         for name in ('robot_base', 'micro_ros_agent'):
             self.assertIn('ROS_LOCALHOST_ONLY=0', services[name]['environment'])
@@ -96,6 +98,11 @@ class WarmupGateTest(unittest.TestCase):
         # Keep production startup ordering; replace only external ROS setup.
         (self.root / 'scripts/run_laptop_ai.sh').write_text(
             source.replace('/opt/ros/humble/setup.bash', str(setup)))
+        rl_source = (ROOT / 'scripts/run_rl_real.sh').read_text()
+        (self.root / 'scripts/run_rl_real.sh').write_text(
+            rl_source.replace('/opt/ros/humble/setup.bash', str(setup)))
+        self.model = self.root / 'model.zip'
+        self.model.touch()
         self.trace = self.root / 'trace'
         self.trace.write_text('')
         ros2 = self.root / 'bin/ros2'
@@ -132,17 +139,23 @@ while True:
         python.write_text('''#!/bin/bash
 set -eu
 echo "probe:$2" >> "$TEST_ROOT/trace"
+echo "probe-args:$*" >> "$TEST_ROOT/trace"
 if [[ " $* " == *" --confirm "* ]]; then
-    printf '\\033[32m[SUCCESS] Press Enter to start\\033[0m\\n'
-    read -r answer
+    printf '\\033[33m[WAIT] Confirming stability for 2.0 s before starting...\\033[0m\\n'
+    while [[ -f "$TEST_ROOT/hold_warmup" ]]; do
+        sleep 0.05
+    done
+    printf '\\033[32m[SUCCESS] Warm-up passed (stable for 2.0 s). Starting automatically...\\033[0m\\n'
     echo confirmed >> "$TEST_ROOT/trace"
 fi
 ''')
         ros2.chmod(0o755)
         python.chmod(0o755)
+        (self.root / 'hold_warmup').touch()
         self.master, slave = pty.openpty()
         env = dict(os.environ, TEST_ROOT=str(self.root), XDG_RUNTIME_DIR=str(self.root),
                    PATH=f'{self.root / "bin"}:{os.environ["PATH"]}', ROS_DOMAIN_ID='183')
+        self.env = env
         self.process = subprocess.Popen([
             'bash', str(self.root / 'scripts/run_laptop_ai.sh'), 'vlmrl', 'robot.local',
             '--model-path', '/fixture/model.zip', '--yolo-model', '/fixture/yolo',
@@ -174,26 +187,99 @@ fi
                     break
         self.fail(f'Timed out; output={self.output!r}; trace={self.trace.read_text()!r}')
 
-    def test_controller_waits_for_enter(self):
-        self.wait_for(lambda: '[SUCCESS]' in self.output)
+    def wait_for_trace(self, predicate, timeout=5):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.05)
+        self.fail(f'Timed out waiting for trace: {self.trace.read_text()!r}')
+
+    def test_controller_starts_automatically_after_warmup(self):
+        self.wait_for(lambda: 'Confirming stability' in self.output)
         self.assertNotIn('start:controller', self.trace.read_text())
-        os.write(self.master, b'\n')
+        (self.root / 'hold_warmup').unlink()
         self.wait_for(lambda: 'start:controller' in self.trace.read_text())
+        self.assertIn('[SUCCESS]', self.output)
         self.assertIn('confirmed', self.trace.read_text())
 
     def test_cancel_does_not_start_controller(self):
-        self.wait_for(lambda: '[SUCCESS]' in self.output)
+        self.wait_for(lambda: 'Confirming stability' in self.output)
         self.process.send_signal(signal.SIGINT)
         self.process.wait(timeout=12)
         self.assertNotIn('start:controller', self.trace.read_text())
         self.assertNotEqual(self.process.returncode, 0)
 
     def test_model_failure_while_waiting_blocks_controller(self):
-        self.wait_for(lambda: '[SUCCESS]' in self.output)
+        self.wait_for(lambda: 'Confirming stability' in self.output)
         (self.root / 'fail_vlm').touch()
         self.process.wait(timeout=12)
         self.assertNotIn('start:controller', self.trace.read_text())
         self.assertNotEqual(self.process.returncode, 0)
+
+    def test_standalone_rl_is_blocked_by_full_pipeline_lock(self):
+        self.wait_for(lambda: 'Confirming stability' in self.output)
+        result = subprocess.run(
+            ['bash', str(self.root / 'scripts/run_rl_real.sh'), str(self.model)],
+            env=self.env, capture_output=True, text=True, timeout=3)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Another controller', result.stderr)
+        self.assertNotIn('start:controller', self.trace.read_text())
+
+    def test_concurrent_rl_is_blocked_during_warmup_and_after_exec(self):
+        self.wait_for(lambda: 'Confirming stability' in self.output)
+        self.process.send_signal(signal.SIGTERM)
+        self.process.wait(timeout=12)
+        self.trace.write_text('')
+        command = ['bash', str(self.root / 'scripts/run_rl_real.sh'), str(self.model)]
+        first = subprocess.Popen(command, env=self.env, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+        try:
+            self.wait_for_trace(lambda: 'probe:live' in self.trace.read_text())
+            second = subprocess.run(command, env=self.env, capture_output=True,
+                                    text=True, timeout=3)
+            self.assertNotEqual(second.returncode, 0)
+            self.assertIn('Another controller', second.stderr)
+            self.assertNotIn('start:controller', self.trace.read_text())
+            pipeline = subprocess.run([
+                'bash', str(self.root / 'scripts/run_laptop_ai.sh'), 'vlmdwa', 'robot.local',
+                '--vlm-model', '/fixture/vlm'], env=self.env,
+                capture_output=True, text=True, timeout=3)
+            self.assertNotEqual(pipeline.returncode, 0)
+            self.assertIn('Another controller', pipeline.stderr)
+            (self.root / 'hold_warmup').unlink()
+            self.wait_for_trace(lambda: 'start:controller' in self.trace.read_text())
+            third = subprocess.run(command, env=self.env, capture_output=True,
+                                   text=True, timeout=3)
+            self.assertNotEqual(third.returncode, 0)
+            self.assertIn('Another controller', third.stderr)
+        finally:
+            if first.poll() is None:
+                first.send_signal(signal.SIGTERM)
+                first.wait(timeout=5)
+
+    def test_non_rl_modes_do_not_forward_inherited_or_explicit_rl_path(self):
+        self.wait_for(lambda: 'Confirming stability' in self.output)
+        self.process.send_signal(signal.SIGTERM)
+        self.process.wait(timeout=12)
+        (self.root / 'hold_warmup').unlink()
+        for profile in ('receive', 'perception', 'vlmdwa'):
+            self.trace.write_text('')
+            env = dict(self.env, MODEL_PATH='/missing/inherited/model.zip')
+            process = subprocess.Popen([
+                'bash', str(self.root / 'scripts/run_laptop_ai.sh'), profile, 'robot.local',
+                '--yolo-model', '/fixture/yolo', '--vlm-model', '/fixture/vlm',
+                '--model-path', '/missing/explicit/model.zip'], env=env,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                self.wait_for_trace(lambda: 'confirmed' in self.trace.read_text())
+                self.assertIsNone(process.poll())
+                trace = self.trace.read_text()
+                self.assertNotIn('/missing/inherited', trace)
+                self.assertNotIn('/missing/explicit', trace)
+            finally:
+                process.send_signal(signal.SIGTERM)
+                process.wait(timeout=12)
 
 
 if __name__ == '__main__':

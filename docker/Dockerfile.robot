@@ -1,4 +1,4 @@
-# Lightweight multi-arch (amd64/arm64) ROS 2 Humble image for the embedded robot host.
+# ARM64 ROS 2 Humble image for Raspberry Pi 5 8GB (Ubuntu 24.04 host).
 # Runs ONLY hardware drivers, EKF, TF, and ZeroMQ camera streaming.
 # All AI workloads (YOLO, VLM, RL/Nav2) run on the remote laptop.
 FROM ros:humble-ros-base
@@ -8,7 +8,8 @@ ENV DEBIAN_FRONTEND=noninteractive
 ENV ROS_DISTRO=humble
 ENV PYTHONUNBUFFERED=1
 
-RUN apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update \
+RUN test "$(dpkg --print-architecture)" = arm64 \
+    && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update \
     && apt-get install -y --no-install-recommends \
         build-essential \
         python3-colcon-common-extensions \
@@ -43,7 +44,7 @@ COPY ldlidar_stl_ros2/ /robot_ws/src/ldlidar_stl_ros2/
 COPY social_camera_zmq/ /robot_ws/src/social_camera_zmq/
 
 RUN source /opt/ros/humble/setup.bash \
-    && colcon build \
+    && CMAKE_BUILD_PARALLEL_LEVEL=2 colcon build --executor sequential \
         --merge-install \
         --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
 

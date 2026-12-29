@@ -1,4 +1,4 @@
-# Robot-host Docker Compose stack (deploy on the embedded computer: Pi / Jetson / mini-PC).
+# Raspberry Pi 5 8GB robot host: Ubuntu 24.04 64-bit, ARM64 containers.
 #
 # Architecture:
 #   - micro_ros_agent : serial bridge to MCU (/odom/unfiltered, /imu/data <-> /cmd_vel from laptop)
@@ -12,7 +12,7 @@
 services:
   micro_ros_agent:
     image: ${MICROROS_AGENT_IMAGE:-microros/micro-ros-agent:humble}
-    platform: linux/amd64
+    platform: linux/arm64
     init: true
     stop_grace_period: 15s
     container_name: robot_micro_ros_agent
@@ -35,11 +35,11 @@ services:
       -v ${MICRO_ROS_VERBOSITY:-4}
 
   robot_base:
-    image: ${ROBOT_IMAGE:-vlm-social-nav-robot:nuc}
+    image: ${ROBOT_IMAGE:-vlm-social-nav-robot:pi5}
     build:
       context: ..
       dockerfile: docker/Dockerfile.robot
-    platform: linux/amd64
+    platform: linux/arm64
     init: true
     stop_grace_period: 15s
     container_name: robot_base
@@ -70,11 +70,11 @@ services:
     command: ["base"]
 
   robot_camera:
-    image: ${ROBOT_IMAGE:-vlm-social-nav-robot:nuc}
+    image: ${ROBOT_IMAGE:-vlm-social-nav-robot:pi5}
     build:
       context: ..
       dockerfile: docker/Dockerfile.robot
-    platform: linux/amd64
+    platform: linux/arm64
     init: true
     stop_grace_period: 15s
     container_name: robot_camera

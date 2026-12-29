@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""Read-only laptop preflight: assets, live ROS data, TF and an Enter gate.
+"""Read-only laptop preflight: assets, live ROS data, TF and 2.0 s stability hold.
 
 This helper never publishes goals, velocity commands or sensor messages.
+By default, --confirm automatically passes after 2.0 s of continuous OK checks
+(the robot still stays stationary until a goal is sent in RViz). Pass
+--require-enter to also require manual Enter confirmation before starting.
 ROS and AI imports are delayed so validation can be tested without a GPU.
 """
 
@@ -124,31 +127,51 @@ def validate_message(kind, message):
                 raise ValueError('invalid YOLO confidence/bounding box')
 
 
+def topic_max_age(kind, env=None):
+    """Match freshness limits to social_rl/ros_interface.py (0.5 s scan/odom, 1.0 s people/camera)."""
+    env = env or {}
+    if kind == 'scan':
+        return float(env.get('scan_timeout', 0.5))
+    if kind in ('odom', 'imu'):
+        return float(env.get('odom_timeout', 0.5))
+    if kind in ('people', 'observations'):
+        return float(env.get('people_timeout', 1.0))
+    return 1.0
+
+
 class LiveSample:
     """Require advancing, valid source stamps, not replayed/cached messages."""
     def __init__(self, kind, required=3, max_age=1.0):
         self.kind = kind
         self.required = required
-        self.max_age = max_age
+        self.max_age = float(max_age)
         self.message = None
+        self.previous_stamp = None
         self.stamps = deque(maxlen=required)
         self.received = None
         self.error = 'no message; check publisher/network/domain'
 
     def update(self, message, now_ns, monotonic):
+        prev_message = self.message
         self.message, self.received = message, monotonic
         try:
             validate_message(self.kind, message)
             stamp = stamp_ns(message.header.stamp)
             if stamp <= 0 or abs(now_ns - stamp) > self.max_age * 1e9:
-                raise ValueError('source timestamp stale/future; check clock synchronization')
+                raise ValueError(
+                    f'source timestamp stale/future (limit {self.max_age:.2f} s); '
+                    'check clock synchronization')
             if self.stamps and stamp < self.stamps[-1]:
                 self.stamps.clear()
+                self.previous_stamp = None
             if not self.stamps or stamp != self.stamps[-1]:
+                if prev_message is not None and self.stamps:
+                    self.previous_stamp = prev_message.header.stamp
                 self.stamps.append(stamp)
             self.error = ''
         except (ValueError, TypeError, IndexError, struct.error) as error:
             self.stamps.clear()
+            self.previous_stamp = None
             self.error = str(error)
 
     def status(self, now_ns, monotonic):
@@ -156,10 +179,14 @@ class LiveSample:
             return False, self.error
         if (monotonic - self.received > self.max_age or
                 abs(now_ns - self.stamps[-1]) > self.max_age * 1e9):
-            return False, 'stream stopped/stale; check sensor/network/clocks'
+            return (
+                False,
+                f'stream stopped/stale (limit {self.max_age:.2f} s); '
+                'check sensor/network/clocks',
+            )
         if len(self.stamps) < self.required:
             return False, f'waiting for {self.required} advancing samples'
-        return True, 'fresh, valid, source timestamps advancing'
+        return True, f'fresh (<={self.max_age:.2f} s), valid, source timestamps advancing'
 
 
 def validate_rgbd(rgb, depth, color_info, depth_info):
@@ -215,6 +242,13 @@ def load_rl_config(path):
     if not isinstance(config, dict):
         raise ValueError(f'invalid RL config: {config_path}')
     return config
+
+
+def deployment_env(profile, model_path):
+    """Only RL modes consume the configuration saved beside a checkpoint."""
+    if profile in ('vlmrl', 'rl') and model_path:
+        return load_rl_config(model_path).get('env', {})
+    return {}
 
 
 def check_rl_model(path):
@@ -309,16 +343,17 @@ def live_checks(args, reporter):
     from sensor_msgs.msg import CameraInfo, Image, Imu, LaserScan
     from tf2_ros import Buffer, TransformListener
 
-    if args.confirm and not sys.stdin.isatty():
-        raise ValueError('confirmation requires an interactive terminal; no controller started')
+    if args.confirm and args.require_enter and not sys.stdin.isatty():
+        raise ValueError('--require-enter needs an interactive terminal; no controller started')
     rclpy.init(args=[])
     node = Node('laptop_system_warmup')
     buffer = Buffer()
     listener = TransformListener(buffer, node)
-    env = load_rl_config(args.model_path).get('env', {}) if args.model_path else {}
+    env = deployment_env(args.profile, args.model_path)
     odom_topic = env.get('odom_topic', '/odom')
     scan_topic = env.get('scan_topic', '/scan')
     robot_frame = env.get('robot_frame', 'base_link')
+    odom_max_age = topic_max_age('odom', env)
     topics = {
         '/camera/color/image_raw': ('rgb', Image),
         '/camera/aligned_depth_to_color/image_raw': ('depth', Image),
@@ -337,7 +372,10 @@ def live_checks(args, reporter):
         from social_perception.msg import People, PeopleObservations
         topics['/people/tracks'] = 'people', People
         topics['/people_observations'] = 'observations', PeopleObservations
-    samples = {topic: LiveSample(kind) for topic, (kind, _) in topics.items()}
+    samples = {
+        topic: LiveSample(kind, max_age=topic_max_age(kind, env))
+        for topic, (kind, _) in topics.items()
+    }
     subscriptions = [node.create_subscription(
         message_type, topic,
         lambda msg, topic=topic: samples[topic].update(
@@ -380,12 +418,25 @@ def live_checks(args, reporter):
             checked('RGB-D pair', paired_camera)
 
         def tf_check(target, topic):
-            sample = samples[topic].message
+            entry = samples[topic]
+            sample = entry.message
             if sample is None:
                 raise ValueError(f'waiting for {topic}')
-            buffer.lookup_transform(
-                target, sample.header.frame_id, Time.from_msg(sample.header.stamp))
-            return f'{target} <- {sample.header.frame_id} at sensor timestamp'
+            try:
+                buffer.lookup_transform(
+                    target, sample.header.frame_id, Time.from_msg(sample.header.stamp))
+                return f'{target} <- {sample.header.frame_id} at sensor timestamp'
+            except Exception:
+                # Over Wi-Fi, a ZeroMQ RGB frame can arrive a few ms ahead of the
+                # latest EKF /tf UDP packet. Accept the previous valid frame stamp
+                # only if it is still within RL's odom freshness limit.
+                prev_stamp = entry.previous_stamp
+                if (prev_stamp is not None and
+                        abs(now - stamp_ns(prev_stamp)) <= odom_max_age * 1e9):
+                    buffer.lookup_transform(
+                        target, sample.header.frame_id, Time.from_msg(prev_stamp))
+                    return f'{target} <- {sample.header.frame_id} at recent sensor timestamp'
+                raise
         if args.profile != 'receive':
             checked('TF camera -> robot', lambda: tf_check(
                 robot_frame, '/camera/color/image_raw'))
@@ -434,65 +485,110 @@ def live_checks(args, reporter):
                 'another /cmd_vel publisher is active; stop the other controller')
         return checks
 
-    invalid_since = time.monotonic()
-    announced = False
+    # Hard overall deadline that is NEVER reset by brief flickers of readiness,
+    # so flapping Wi-Fi/sensor streams cannot stall warm-up indefinitely.
+    overall_deadline = time.monotonic() + args.timeout
+    confirm_recheck_s = 2.0
+    announced_enter = False
+
+    def fail_on_timeout(checks, reason=''):
+        reported = False
+        for label, (valid, detail) in checks.items():
+            if not valid:
+                reporter.line('FAIL', f'{label}: {detail}')
+                reported = True
+        if not reported:
+            reporter.line(
+                'FAIL',
+                reason or f'Warm-up did not stay continuously stable for {confirm_recheck_s:.1f} s within {args.timeout:.1f} s')
+
+    def run_stability_hold():
+        reporter.line(
+            'WAIT',
+            f'Confirming stability for {confirm_recheck_s:.1f} s before starting...')
+        recheck_deadline = time.monotonic() + confirm_recheck_s
+        while rclpy.ok():
+            now_mono = time.monotonic()
+            if now_mono >= overall_deadline:
+                checks = evaluate()
+                fail_on_timeout(
+                    checks,
+                    f'Timed out after {args.timeout:.1f} s during {confirm_recheck_s:.1f} s stability check (stream unstable)')
+                return None  # Hard timeout reached
+            remaining = recheck_deadline - now_mono
+            if remaining <= 0:
+                break
+            slice_s = min(0.1, remaining, max(0.01, overall_deadline - now_mono))
+            rclpy.spin_once(node, timeout_sec=slice_s)
+            checks = evaluate()
+            for label, (item_ready, detail) in checks.items():
+                reporter.show(label, item_ready, detail)
+            if not all(value[0] for value in checks.values()):
+                reporter.line(
+                    'WAIT',
+                    f'Readiness lost during {confirm_recheck_s:.1f} s final check; waiting for all checks to pass again.')
+                return False
+        if not rclpy.ok():
+            return False
+        final_checks = evaluate()
+        if all(value[0] for value in final_checks.values()):
+            return True
+        for label, (item_ready, detail) in final_checks.items():
+            reporter.show(label, item_ready, detail)
+        reporter.line(
+            'WAIT',
+            f'Readiness lost during {confirm_recheck_s:.1f} s final check; waiting for all checks to pass again.')
+        return False
+
     try:
         while rclpy.ok():
-            rclpy.spin_once(node, timeout_sec=0.1)
+            now_mono = time.monotonic()
+            if now_mono >= overall_deadline:
+                fail_on_timeout(evaluate())
+                return False
+            rclpy.spin_once(node, timeout_sec=min(0.1, max(0.01, overall_deadline - now_mono)))
             checks = evaluate()
             for label, (ready, detail) in checks.items():
                 reporter.show(label, ready, detail)
             ready = all(value[0] for value in checks.values())
             if ready:
-                invalid_since = None
                 if not args.confirm:
                     return True
-                if not announced:
+                if not args.require_enter:
+                    hold = run_stability_hold()
+                    if hold is True:
+                        reporter.line(
+                            'SUCCESS',
+                            f'Warm-up passed (stable for {confirm_recheck_s:.1f} s). '
+                            'Starting automatically (robot stays stopped until RViz goal).')
+                        return True
+                    if hold is None:
+                        return False
+                    continue
+                if not announced_enter:
+                    # Drain any stale Enter keystrokes pressed while waiting.
+                    while select.select([sys.stdin], [], [], 0)[0]:
+                        if sys.stdin.readline() == '':
+                            raise ValueError('terminal closed; startup cancelled')
                     reporter.line(
                         'SUCCESS', 'Warm-up passed. Press Enter to start; Ctrl+C to cancel.')
-                    announced = True
+                    announced_enter = True
             else:
-                if announced:
+                if announced_enter:
                     reporter.line(
                         'WAIT', 'Readiness lost; Enter is blocked until all checks pass again.')
-                announced = False
-                if invalid_since is None:
-                    invalid_since = time.monotonic()
-                if time.monotonic() - invalid_since >= args.timeout:
-                    for label, (valid, detail) in checks.items():
-                        if not valid:
-                            reporter.line('FAIL', f'{label}: {detail}')
-                    return False
-            if args.confirm and select.select([sys.stdin], [], [], 0)[0]:
+                announced_enter = False
+            if args.confirm and args.require_enter and select.select([sys.stdin], [], [], 0)[0]:
                 line = sys.stdin.readline()
                 if line == '':
                     raise ValueError('terminal closed; startup cancelled')
                 if ready and not line.strip():
-                    # Require all live checks to stay OK continuously for 2.0 s
-                    # after Enter before handing control to the controller.
-                    confirm_recheck_s = 2.0
-                    reporter.line(
-                        'WAIT',
-                        f'Confirming stability for {confirm_recheck_s:.1f} s before starting...')
-                    recheck_deadline = time.monotonic() + confirm_recheck_s
-                    stable = True
-                    while rclpy.ok():
-                        remaining = recheck_deadline - time.monotonic()
-                        if remaining <= 0:
-                            break
-                        rclpy.spin_once(node, timeout_sec=min(0.1, remaining))
-                        checks = evaluate()
-                        for label, (item_ready, detail) in checks.items():
-                            reporter.show(label, item_ready, detail)
-                        if not all(value[0] for value in checks.values()):
-                            stable = False
-                            announced = False
-                            reporter.line(
-                                'WAIT',
-                                'Readiness lost during 2.0 s final check; Enter is blocked.')
-                            break
-                    if stable and rclpy.ok() and all(value[0] for value in evaluate().values()):
+                    hold = run_stability_hold()
+                    if hold is True:
                         return True
+                    if hold is None:
+                        return False
+                    announced_enter = False
                     continue
                 reporter.line('WAIT', 'Press Enter only when all checks show OK.')
         return False
@@ -509,12 +605,13 @@ def main():
     parser.add_argument('--yolo-model', default='')
     parser.add_argument('--vlm-model', default='')
     parser.add_argument('--model-path', default='')
-    # Diagnostic wall-clock limit, seconds > 0, per continuous failing check period.
-    # Source/receive freshness is 1 s and requires three advancing samples.
+    # Hard overall wall-clock limit (seconds > 0) for live readiness + 2.0 s hold.
+    # Freshness matches social_rl: 0.5 s for scan/odom/imu, 1.0 s for people/camera.
     parser.add_argument('--timeout', type=float, default=600.0)
     parser.add_argument('--with-perception', action='store_true')
     parser.add_argument('--with-vlm', action='store_true')
     parser.add_argument('--confirm', action='store_true')
+    parser.add_argument('--require-enter', action='store_true')
     args = parser.parse_args()
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error('--timeout must be finite and positive')

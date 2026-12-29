@@ -1,6 +1,6 @@
 # Lệnh chạy robot và laptop
 
-## Trên robot Intel NUC
+## Trên robot Raspberry Pi 5
 
 ```bash
 cd ~/robot-host
@@ -25,28 +25,32 @@ bash scripts/run_robot_server.sh stop
 Mở terminal tại thư mục repo. Thay IP và đường dẫn model bằng giá trị
 thực tế. Chọn một chế độ dưới đây; nhấn `Ctrl+C` để dừng trước khi đổi chế độ.
 
-Lệnh laptop tự warm-up và in `OK`/lỗi cho từng mục. Khi hiện `SUCCESS` màu
-xanh lá, nhấn **Enter** để tiếp tục; với RL/DWA, controller chỉ được bật sau
-Enter. Dữ liệu vẫn được kiểm tra trong lúc chờ; `Ctrl+C` hủy. Thời gian chờ
-mỗi bước mặc định 600 giây (`STARTUP_TIMEOUT_SECONDS`).
+Lệnh laptop tự warm-up và in `OK`/lỗi cho từng mục (ngưỡng độ tươi khớp với
+RL: `0.5 s` cho `/scan`, `/odom`, `/imu`; `1.0 s` cho camera và tracking). Khi
+toàn bộ mục giữ `OK` liên tục **2.0 giây**, hệ thống hiện `SUCCESS` màu xanh lá
+và **tự động bật controller** — robot vẫn đứng yên chờ bạn đặt **2D Pose
+Estimate** và chọn **2D Goal Pose** trên RViz (`Ctrl+C` hủy bất cứ lúc nào).
+Nếu muốn dừng chờ bấm **Enter** thủ công trước khi bật controller (ví dụ lần
+đầu chạy thử trên sàn), đặt `WARMUP_REQUIRE_ENTER=1`. Thời gian chờ tổng mỗi
+bước mặc định 600 giây (`STARTUP_TIMEOUT_SECONDS`).
 
 Chỉ nhận camera từ robot:
 
 ```bash
-bash scripts/run_laptop_ai.sh receive IP_CUA_NUC
+bash scripts/run_laptop_ai.sh receive IP_CUA_PI
 ```
 
 Nhận camera và chạy YOLO/tracking:
 
 ```bash
-bash scripts/run_laptop_ai.sh perception IP_CUA_NUC \
+bash scripts/run_laptop_ai.sh perception IP_CUA_PI \
   --yolo-model /path/to/yolo_model
 ```
 
 Chạy VLM-RL:
 
 ```bash
-bash scripts/run_laptop_ai.sh vlmrl IP_CUA_NUC \
+bash scripts/run_laptop_ai.sh vlmrl IP_CUA_PI \
   --yolo-model /path/to/yolo_model \
   --vlm-model /path/to/vlmrl_model \
   --model-path /path/to/final_model.zip
@@ -55,7 +59,7 @@ bash scripts/run_laptop_ai.sh vlmrl IP_CUA_NUC \
 Hoặc chạy VLM-DWA (VLM riêng): 
 
 ```bash
-bash scripts/run_laptop_ai.sh vlmdwa IP_CUA_NUC \
+bash scripts/run_laptop_ai.sh vlmdwa IP_CUA_PI \
   --yolo-model /path/to/yolo_model \
   --vlm-model /path/to/vlmdwa_model
 ```

@@ -50,17 +50,17 @@ ros2 launch social_rl rl_agent.launch.py model_path:=$HOME/vlm_rl_group/final_mo
 ros2 launch social_rl rl_train.launch.py
 ```
 
-## 6. Robot Intel NUC + laptop AI
+## 6. Robot Raspberry Pi 5 8GB + laptop AI
 
-Chuẩn bị một lần theo [hướng dẫn triển khai](docs/DEPLOY_INTEL_NUC.md):
-build/load image trên NUC, đặt cổng USB, build workspace và đặt model trên laptop.
+Chuẩn bị một lần theo [hướng dẫn triển khai](docs/DEPLOY_RASPBERRY_PI5.md):
+build/load image trên Pi, đặt cổng USB, build workspace và đặt model trên laptop.
 Sau đó mỗi máy chạy một lệnh riêng:
 
 ```bash
-# Trên NUC: cảm biến, TF/EKF, server camera và micro-ROS nhận /cmd_vel.
+# Trên Pi: cảm biến, TF/EKF, server camera và micro-ROS nhận /cmd_vel.
 bash scripts/run_robot_server.sh start
 
-# Trên laptop: thay IP bằng IP thật của NUC; model cần env_config.yaml bên cạnh.
+# Trên laptop: thay IP bằng IP thật của Pi; model cần env_config.yaml bên cạnh.
 bash scripts/run_laptop_ai.sh vlmrl 192.168.1.50 --model-path /path/to/final_model.zip
 # Hoặc VLM-DWA:
 bash scripts/run_laptop_ai.sh vlmdwa 192.168.1.50
@@ -68,13 +68,13 @@ bash scripts/run_laptop_ai.sh vlmdwa 192.168.1.50
 bash scripts/run_laptop_ai.sh receive 192.168.1.50
 ```
 
-`Ctrl+C` dừng pipeline laptop. Dừng server NUC bằng
+`Ctrl+C` dừng pipeline laptop. Dừng server Pi bằng
 `bash scripts/run_robot_server.sh stop`.
 
 ### Chạy trực tiếp khi mọi thiết bị USB cắm vào cùng máy (luồng cũ)
 
 Các lệnh dưới đây dùng cho chạy cục bộ hoặc khởi động từng node thủ công.
-Không chạy `run_social_real.sh` đồng thời với server NUC/laptop ở trên.
+Không chạy `run_social_real.sh` đồng thời với server Pi/laptop ở trên.
 ```bash
 # Toàn bộ pipeline: chọn vlmrl hoặc vlmdwa
 bash scripts/run_social_real.sh vlmrl

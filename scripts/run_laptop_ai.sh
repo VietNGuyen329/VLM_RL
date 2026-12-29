@@ -12,7 +12,8 @@ case "$profile" in receive|perception|vlmrl|vlmdwa) ;; *) usage >&2; exit 2 ;; e
 [[ "$robot_ip" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || { usage >&2; exit 2; }
 shift 2
 port=5555
-model_path="${MODEL_PATH:-}"
+model_path=""
+[[ "$profile" != vlmrl ]] || model_path="${MODEL_PATH:-}"
 yolo_model="${YOLO_MODEL_PATH:-$workspace_dir/artifacts/yolo/yolo26n-pose_openvino_model}"
 vlm_model="${VLM_MODEL_PATH:-}"
 dry_run=false
@@ -31,6 +32,9 @@ while (($#)); do
         *) usage >&2; exit 2 ;;
     esac
 done
+# Non-RL modes must not inherit an old checkpoint/config from the terminal
+# or an irrelevant --model-path option.
+[[ "$profile" == vlmrl ]] || model_path=""
 [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && ((port <= 65535)) || { echo 'Invalid TCP port' >&2; exit 2; }
 # Positive wall-clock seconds allowed for sensors or each model to become ready.
 startup_timeout="${STARTUP_TIMEOUT_SECONDS:-600}"
@@ -104,6 +108,12 @@ fi
 for utility in setsid timeout flock; do command -v "$utility" >/dev/null || fail "Missing $utility"; done
 exec 9>"${XDG_RUNTIME_DIR:-/tmp}/vlm_laptop_${UID}_${ROS_DOMAIN_ID}.lock"
 flock -n 9 || fail 'Another laptop pipeline already owns this ROS domain.'
+if [[ "$profile" == vlmrl || "$profile" == vlmdwa ]]; then
+    # Share ownership with run_rl_real.sh; perception-only sessions may coexist
+    # with a separately started RL controller.
+    exec 8>"${XDG_RUNTIME_DIR:-/tmp}/vlm_controller_${UID}_${ROS_DOMAIN_ID}.lock"
+    flock -n 8 || fail 'Another controller already owns this ROS domain.'
+fi
 log_dir="$workspace_dir/log/laptop_ai_$(date +%Y%m%d_%H%M%S)_$$"
 mkdir -p "$log_dir"
 pids=()
@@ -155,13 +165,13 @@ wait_log() {
     fail "$name readiness timeout; inspect $log_dir/$name.log"
 }
 # The probe only reads data. The parent continues supervising model processes
-# while the probe waits for sensors or for the operator to press Enter.
+# while the probe waits for sensors and the final 2.0 s stability hold.
 run_warmup() {
     local -a probe_cmd=(python3 "$workspace_dir/scripts/laptop_warmup.py" "$@")
     if [[ "$1" == static ]]; then
         probe_cmd=(timeout --foreground --kill-after=2s "${startup_timeout}s" "${probe_cmd[@]}")
     fi
-    "${probe_cmd[@]}" <&0 9>&- &
+    "${probe_cmd[@]}" <&0 8>&- 9>&- &
     warmup_pid=$!
     while kill -0 "$warmup_pid" 2>/dev/null; do
         check_all
@@ -174,7 +184,10 @@ run_warmup() {
 }
 warmup_args=(--profile "$profile" --timeout "$startup_timeout"
     --yolo-model "$yolo_model" --vlm-model "$vlm_model" --model-path "$model_path")
-[[ -t 0 ]] || fail 'Warm-up requires an interactive terminal to confirm Enter.'
+confirm_flags=(--confirm)
+if [[ "${WARMUP_REQUIRE_ENTER:-0}" == "1" ]]; then
+    confirm_flags+=(--require-enter)
+fi
 run_warmup static "${warmup_args[@]}"
 start receiver "${receiver_cmd[@]}"
 run_warmup live "${warmup_args[@]}"
@@ -187,14 +200,14 @@ if [[ "$profile" == vlmrl || "$profile" == vlmdwa ]]; then
     start vlm "${vlm_cmd[@]}"
     wait_log vlm 'VLM ready via Unsloth:'
     ok 'VLM backend and local weights loaded.'
-    run_warmup live "${warmup_args[@]}" --with-perception --with-vlm --confirm
+    run_warmup live "${warmup_args[@]}" --with-perception --with-vlm "${confirm_flags[@]}"
     check_all
     start controller "${controller_cmd[@]}"
     echo '[STARTED] Set initial pose and goal in RViz. Commands return to robot over ROS 2.'
 elif [[ "$profile" == perception ]]; then
-    run_warmup live "${warmup_args[@]}" --with-perception --confirm
+    run_warmup live "${warmup_args[@]}" --with-perception "${confirm_flags[@]}"
 else
-    run_warmup live "${warmup_args[@]}" --confirm
+    run_warmup live "${warmup_args[@]}" "${confirm_flags[@]}"
 fi
 echo "Logs: $log_dir; Ctrl+C stops laptop processes. Robot server remains running."
 while true; do check_all; sleep 2; done
