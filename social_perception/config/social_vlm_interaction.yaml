@@ -15,7 +15,7 @@ social_vlm_interaction:
 
     # Use the same local checkpoint as the real RL profile; no LoRA adapter.
     vlm_adapter_path: ""
-    vlm_base_model: artifacts/vlm/vlmrl-4bit-98.88%-nb-ver2
+    vlm_base_model: artifacts/vlm/vlmrl-v1-4bit-91.43%-nb
     vlm_load_in_4bit: true
     vlm_require_cuda: true
     # Keep every FP4/NF4 visual-merger layer on one GPU; do not CPU-offload it.

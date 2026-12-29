@@ -17,7 +17,7 @@ MODEL_PATH="${MODEL_PATH:-$HOME/social_rl_runs/son/final_model.zip}"
 #MODEL_PATH="${MODEL_PATH:-$HOME/social_rl_runs/20261216_120419_vlm_rl_walking/final_model.zip}"
 #MODEL_PATH="${MODEL_PATH:-$HOME/social_rl_runs/20261216_120419_vlm_rl_walking/final_model.zip}"
 
-VLM_PATH="$WORKSPACE/artifacts/vlm/vlmrl-4bit-98.88%-nb-ver2"
+VLM_PATH="$WORKSPACE/artifacts/vlm/vlmrl-v1-4bit-91.43%-nb"
 YOLO_PATH="$WORKSPACE/artifacts/yolo/yolo26n-pose_openvino_model"
 # Show the Gazebo window by default; set GUI=false to hide it.
 # Keep GPU sensor rendering off by default to leave GPU capacity for Qwen.

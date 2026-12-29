@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -47,6 +48,41 @@ elif args[:2] == ['buildx', 'inspect']:
 elif args[:1] == ['compose'] and '--images' in args:
     print('microros/micro-ros-agent:humble')
     print('vlm-social-nav-robot:pi5')
+elif args[:1] == ['compose'] and 'ps' in args:
+    print('micro_ros_agent robot_base robot_camera')
+elif args[:1] == ['inspect']:
+    entries = []
+    for service in args[1:]:
+        state = {'Status': 'running', 'ExitCode': 0, 'OOMKilled': False, 'Error': ''}
+        if os.environ.get('PI5_TEST_STOPPED') == service:
+            state.update(Status='exited', ExitCode=2, Error='serial device not found')
+        restarts = int(os.environ.get('PI5_TEST_RESTART') == service and
+                       (Path(os.environ['PI5_TEST_TRACE']).parent / 'probe_started').exists())
+        entries.append({'Id': service, 'State': state, 'RestartCount': restarts,
+                        'Config': {'Labels': {'com.docker.compose.service': service}}})
+    print(json.dumps(entries))
+elif args[:1] == ['compose'] and 'logs' in args:
+    print('fixture: device disconnected / permission denied')
+elif args[:1] == ['compose'] and 'exec' in args:
+    import select
+    import time
+    service = args[args.index('-T') + 1]
+    (Path(os.environ['PI5_TEST_TRACE']).parent / 'probe_started').touch()
+    if os.environ.get('PI5_TEST_PROBE_CRASH') == service:
+        print('fixture: missing ROS dependency', flush=True)
+        sys.exit(1)
+    started = time.monotonic()
+    while not select.select([sys.stdin], [], [], 0.1)[0]:
+        if os.environ.get('PI5_TEST_SILENT') == service and time.monotonic() - started > 0.4:
+            continue
+        groups = ('micro_ros_agent', 'robot_base') if service == 'robot_base' else ('robot_camera',)
+        snapshots = {}
+        for group in groups:
+            ready = os.environ.get('PI5_TEST_NO_DATA') != group
+            if os.environ.get('PI5_TEST_FLAP') == group:
+                ready = (time.monotonic() - started) % 1.0 < 0.5
+            snapshots[group] = {'fixture data': [ready, 'live' if ready else 'no camera frames']}
+        print('ROBOT_CHECK ' + json.dumps(snapshots), flush=True)
 ''')
         docker.chmod(0o755)
         self.trace = self.root / 'trace'
@@ -54,7 +90,8 @@ elif args[:1] == ['compose'] and '--images' in args:
 
     def run_script(self, command, **overrides):
         env = dict(os.environ, PATH=f'{self.root}:{os.environ["PATH"]}',
-                   PI5_TEST_TRACE=str(self.trace), **overrides)
+                   PI5_TEST_TRACE=str(self.trace), SERVER_STARTUP_TIMEOUT_SECONDS='8')
+        env.update(overrides)
         result = subprocess.run(
             ['bash', str(ROOT / 'scripts/run_robot_server.sh'), command],
             env=env, capture_output=True, text=True, cwd='/tmp')
@@ -67,6 +104,55 @@ elif args[:1] == ['compose'] and '--images' in args:
         up = next(call for call in calls if call[0] == 'compose' and 'up' in call)
         self.assertEqual(up[-5:], ['up', '-d', '--no-build', '--pull', 'never'])
         self.assertFalse(any('build' in call or 'pull' in call for call in calls))
+        self.assertIn('[SERVER READY]', result.stdout)
+        self.assertEqual(sum('exec' in call for call in calls), 2)
+
+    def test_running_without_data_fails_with_cause_and_logs(self):
+        result, _ = self.run_script('start', PI5_TEST_NO_DATA='robot_camera',
+                                    SERVER_STARTUP_TIMEOUT_SECONDS='1.2')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('[SERVER READY]', result.stdout)
+        self.assertIn('[FAIL] robot_camera | fixture data: no camera frames', result.stdout)
+        self.assertIn('device disconnected / permission denied', result.stdout)
+
+    def test_container_exit_and_restart_block_ready(self):
+        for overrides in ({'PI5_TEST_STOPPED': 'micro_ros_agent'},
+                          {'PI5_TEST_RESTART': 'robot_base'}):
+            with self.subTest(overrides=overrides):
+                marker = self.root / 'probe_started'
+                marker.unlink(missing_ok=True)
+                result, _ = self.run_script('start', **overrides)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn('[SERVER READY]', result.stdout)
+                self.assertIn('[FAIL]', result.stdout)
+                self.assertIn('device disconnected', result.stdout)
+
+    def test_probe_crash_is_reported_and_other_probe_stops(self):
+        result, _ = self.run_script('start', PI5_TEST_PROBE_CRASH='robot_camera')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('[SERVER READY]', result.stdout)
+        self.assertIn('missing ROS dependency', result.stdout)
+
+    def test_flapping_hits_deadline_and_never_reports_ready(self):
+        started = time.monotonic()
+        result, _ = self.run_script('start', PI5_TEST_FLAP='robot_camera',
+                                    SERVER_STARTUP_TIMEOUT_SECONDS='2.8')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('[SERVER READY]', result.stdout)
+        self.assertLess(time.monotonic() - started, 7)
+
+    def test_frozen_probe_snapshot_cannot_report_ready(self):
+        result, _ = self.run_script('start', PI5_TEST_SILENT='robot_base',
+                                    SERVER_STARTUP_TIMEOUT_SECONDS='2.5')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('[SERVER READY]', result.stdout)
+        self.assertIn('khong co ket qua kiem tra moi', result.stdout)
+
+    def test_invalid_timeout_does_not_start_containers(self):
+        for value in ('0', '-1', 'nan', 'infinity'):
+            result, calls = self.run_script('start', SERVER_STARTUP_TIMEOUT_SECONDS=value)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(any('up' in call for call in calls))
 
     def test_amd64_host_is_rejected_before_start(self):
         result, calls = self.run_script('start', PI5_TEST_HOST='x86_64')

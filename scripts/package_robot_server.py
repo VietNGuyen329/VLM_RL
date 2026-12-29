@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 IMAGES = ('vlm-social-nav-robot:pi5', 'microros/micro-ros-agent:humble')
 FILES = (
     'scripts/run_robot_server.sh',
+    'scripts/robot_server_check.py',
+    'scripts/robot_server_probe.py',
     'docker/docker-compose.robot.yaml',
     'docker/.env.robot.example',
     'docker/.fastrtps.xml',
@@ -27,6 +29,7 @@ README = """Raspberry Pi 5 8GB / Ubuntu 24.04 64-bit / ARM64 — offline robot s
 5. Edit MCU/LiDAR serial paths and camera calibration settings in that file.
 6. bash scripts/run_robot_server.sh start
 
+Wait for green SERVER READY; failures show the check reason and container logs.
 Inspect: bash scripts/run_robot_server.sh logs
 Stop:    bash scripts/run_robot_server.sh stop
 

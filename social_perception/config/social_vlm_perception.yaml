@@ -3,9 +3,8 @@ social_vlm_perception:
     use_sim_time: true
 
     # Relative paths are resolved from the workspace root and package share.
-    # Detection-only checkpoint. Pass a local YOLO Pose checkpoint through
-    # social_bringup's yolo_model_path argument to show skeleton/body-yaw.
-    yolo_model_path: artifacts/yolo/yolov8n.pt
+    # Local YOLO Pose OpenVINO checkpoint (17 COCO keypoints for skeleton/body-yaw).
+    yolo_model_path: artifacts/yolo/yolo26n-pose_openvino_model
     # RGB-D sensor mounted on base_link. Depth is registered to RGB pixels.
     rgb_topic: /camera/color/image_raw
     depth_topic: /camera/depth/image_raw

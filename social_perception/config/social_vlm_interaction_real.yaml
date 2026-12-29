@@ -10,7 +10,7 @@ social_vlm_interaction:
     # Newest labelled frame sent to Qwen; inspect this before trusting output.
     labelled_scene_topic: /social_perception/vlm_input_image
     vlm_adapter_path: ""
-    vlm_base_model: artifacts/vlm/vlmrl-4bit-98.88%-nb-ver2
+    vlm_base_model: artifacts/vlm/vlmrl-v1-4bit-91.43%-nb
     vlm_load_in_4bit: true
     vlm_require_cuda: true
     # Keep every FP4/NF4 visual-merger layer on one GPU; do not CPU-offload it.

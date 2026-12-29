@@ -7,6 +7,12 @@ cd ~/robot-host
 bash scripts/run_robot_server.sh start
 ```
 
+Lệnh tự kiểm tra micro-ROS/MCU, odom, IMU, LiDAR/TF và camera/ZeroMQ.
+`OK` màu xanh; `WAIT` màu vàng khi đang chờ; `FAIL` màu đỏ kèm nguyên nhân
+và log container khi kiểm tra thất bại. Chỉ hiện **`SERVER READY` màu xanh**
+sau khi các mục đạt liên tục 2 giây. Sau đó chạy lệnh laptop bên dưới.
+Mặc định chờ tối đa 120 giây; khi lỗi, container vẫn chạy để xem log.
+
 Xem trạng thái và log:
 
 ```bash

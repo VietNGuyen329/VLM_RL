@@ -115,8 +115,17 @@ bash scripts/run_robot_server.sh status
 bash scripts/run_robot_server.sh logs
 ```
 
-Cần xác nhận MCU kết nối, LiDAR và camera có dữ liệu.
-Ba container chạy chưa đủ chứng minh phần cứng hoạt động.
+Lệnh `start` tự kiểm tra dữ liệu MCU/IMU, subscriber `/cmd_vel`, odom EKF,
+LiDAR/TF và ảnh RGB-D/CameraInfo thực tế qua ZeroMQ. Không phát lệnh di chuyển.
+Terminal hiện `OK` xanh, `WAIT` vàng; nếu không đạt trong 120 giây hoặc
+container dừng/restart, hiện `FAIL` đỏ với nguyên nhân và log container.
+Chỉ khi dữ liệu đạt liên tục 2 giây mới hiện **`SERVER READY` xanh**.
+Lỗi kiểm tra không tắt container; sửa lỗi rồi chạy lại `start`.
+Nếu camera là webcam, chỉ kiểm tra RGB và ghi rõ không đủ RGB-D cho VLM-RL;
+nếu tắt LiDAR, mục đó hiện `SKIP`, không chứng nhận LiDAR hoạt động.
+Có thể tăng thời gian chờ bằng `SERVER_STARTUP_TIMEOUT_SECONDS=180 bash scripts/run_robot_server.sh start`.
+Kiểm tra dùng Python 3 trên Pi và các thư viện đã có trong container;
+cần chép kèm hai file `scripts/robot_server_check.py` và `scripts/robot_server_probe.py`.
 Những lần sau chỉ cần lệnh `start`, không build lại.
 
 Dừng host:
